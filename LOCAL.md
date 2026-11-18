@@ -40,20 +40,26 @@ The local launcher reuses the existing login, ownership checks, audit log and id
 - `delete_owned_playlist` applies only to normal playlists owned by the account. The audit log saves the playlist metadata and track IDs before deletion. The original playlist ID cannot be recovered.
 - `get_operation_log` shows the outcome of a write. `undo_operation` can reverse an audited favorite, follow, heart or supported playlist edit while its recorded after-state is still current.
 
-## Watch followed artists
+## Sync weekly releases from followed producers
 
-`release_watch.py` reads NetEase's followed-artists release feed using the same local login. On the selected account, initialize once, then run the checker from a local schedule that can read this project directory.
+The weekly worker uses the existing local NetEase login to maintain one private, date-labeled playlist per Monday-to-Sunday week in Asia/Shanghai. It adds missing songs to the playlist it created for that week. On rollover it also checks the preceding playlist it manages, so releases near the boundary can still reach the right week.
+
+The worker checks track credits against the current followed-artist list. It recognizes producer roles from NetEase artist profiles and an optional local file. Virtual vocalists alone do not qualify. Collaborations and tracks sung by a voicebank qualify when a followed, verified producer is also credited. The worker skips radio shows, podcast tracks, and tagged episodes such as ASOT. Ambiguous or unavailable credits are skipped.
+
+Use these commands to preview or run a sync manually:
 
 ```powershell
-.\.venv\Scripts\python.exe -B release_watch.py --initialize
-.\.venv\Scripts\python.exe -B release_watch.py
+.\.venv\Scripts\python.exe -X utf8 -B weekly_releases.py --preview
+.\.venv\Scripts\python.exe -X utf8 -B weekly_releases.py --once
 ```
 
-Initialization records a baseline without modifying the music account. Subsequent runs recognize song and album releases and deduplicate both releases and tracks across overlapping scans. Each check with new tracks creates a new private `待听` playlist, using additional parts of up to 50 unique tracks when needed. Runs never use existing playlists as destinations. The output is JSON with `batches`, each carrying detected release metadata and the verified playlist IDs or errors. A scheduling host can deliver those results as user notifications. The program requires the computer to be running and the account session to be valid.
+To run automatically at Windows sign-in, put a shortcut in the current user's Startup folder. Point it to the virtual environment's `pythonw.exe` with arguments `-X utf8 -B "<absolute-path-to-weekly_releases.py>" --watch`. The shortcut can also be started immediately. The windowless worker checks on launch and every four hours, with an earlier scan at the start of a new week. Its brief sync subprocess exits between scans. It only accesses the existing local session and NetEase endpoints.
 
-The ignored `.local/release-watch.sqlite3` persists the baseline, seen IDs, queued playlists and outcomes. Keep it when upgrading. The watcher keeps the previous checkpoint if an upstream scan is incomplete and retains the audit outcome if playlist creation needs attention. Use the playlist ID in an incomplete result to inspect it. Avoid repeating a failed create with a different idempotency key until you know whether NetEase created a playlist.
+The data directory contains ignored `weekly-releases.sqlite3` and `weekly-release-monitor.log` files. Keep the database to retain the account and playlist associations. For artist profiles without enough role information, an optional `weekly-producers.json` can provide evidence in the form `{"verified_producers":{"123":"https://artist.example/official-profile"}}`. A listed producer must still appear in the account's followed list.
 
-The release feed and write paths rely on NetEase Web endpoints. The feed format and album endpoints are documented in [NetEase Cloud Music API Enhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced). New releases can only be detected after they appear in the account's followed-artists feed.
+To pause the worker, run the script with `--stop`. This also pauses future launches. To resume, run it with `--resume` and start the shortcut again or sign back in. Remove the Startup shortcut to unregister automatic launches. The worker needs Windows to be awake and signed in, a network connection, and a valid NetEase session.
+
+The feed is based on what NetEase publishes for the followed artists. [NetEase Cloud Music API Enhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced) documents the feed format. The previous `release_watch.py` watcher is available for its separate per-release use case.
 
 ## Local access and data
 
@@ -61,7 +67,7 @@ The default stdio catalog exposes music reads and login tools. Pass `--library-w
 
 `.local/session.sqlite3` contains sensitive login state. Keep the database and its backups local. Raw library exports, real environment configuration, logs and dependency directories are ignored by Git. The SQLite facade uses short independent transactions; the adapter refreshes its session cache before each tool invocation so another local MCP process's persisted login is observed. Do not run concurrent account-writing deployments against this database.
 
-If uninstalling, remove the `netease-music-local` MCP configuration first. Preserve a backup of `.local` if the login is still needed. If you have scheduled the release watcher, pause or remove its schedule before uninstalling.
+If uninstalling, remove the `netease-music-local` MCP configuration first. Preserve a backup of `.local` if the login is still needed. If you enabled the weekly worker, stop it and unregister its Startup shortcut before uninstalling.
 
 An existing locally saved NetEase session can also be migrated with the user's authorization. Verify it against the fixed `https://music.163.com/api/nuser/account/get` endpoint and check the expected account before storing the normalized session through `SessionManager.save`. Back up an existing SQLite database with SQLite's backup API first. Never pass cookie contents as MCP arguments, command-line text, or log output. No cookie import tool is exposed to the model; login status and library reads work normally after the local migration. Reuse does not extend the upstream session's lifetime.
 

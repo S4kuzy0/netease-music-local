@@ -38,3 +38,10 @@ User authorized public repository preparation. README now prioritizes the local 
 - The real MCP stdio smoke test created one private playlist and verified add, remove and reorder by reading it back. Preexisting playlist summaries matched before and after. The deployed launcher also completed an initialize/tools-list/login handshake.
 - The release watcher reads the followed-artists feed using the same account. It has an account-scoped local checkpoint, deduplicated tracks, persistent playlist jobs and fixed create idempotency keys. Baseline and normal read checks completed online. New release creation and duplicates were exercised with synthetic fixtures. A local Codex schedule was enabled for four-hour checks on the original chat.
 - The monitor and session databases, config backups, actual playlist IDs and account exports stay local. Use the program's structured status to diagnose login or upstream failures before reissuing writes.
+
+## Weekly release playlists — 2026-11-18, Asia/Shanghai
+
+- The user selected a windowless monitor that starts at Windows sign-in. The previous Codex release schedule was deleted and rechecked. The Windows Startup shortcut was registered and exercised from the current signed-in session.
+- The worker maintains one private date-labeled playlist per Beijing calendar week. It scans the existing followed-artists feed and verifies a followed P producer in the individual track credits. Tracks by a followed P producer remain eligible with a voicebank vocalist. Radio episodes, podcasts, and unverified producer credits are excluded.
+- The live preview was checked before writing. The first sync created and verified a single private weekly playlist. The background run reused it and added zero duplicates. The lock prevents concurrent monitor instances. Account-specific producer evidence, playlist IDs, logs and SQLite remain local and ignored by Git.
+- The implementation uses the existing Python environment. The app wakes to scan on launch, every four hours, on the new-week boundary, and after a shorter error retry. A separate short-lived process performs the NetEase sync.
