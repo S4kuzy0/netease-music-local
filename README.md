@@ -1,6 +1,6 @@
 # NetEase Music Local MCP
 
-本地运行的网易云音乐 MCP：**扫码登录、完整喜欢列表分页、歌曲元数据与推荐排重**。由 MCP 客户端通过 stdio 启停，无需部署云服务。
+本地运行的网易云音乐 MCP 支持**账号登录、音乐库管理和关注艺人新作监测**。MCP 客户端通过 stdio 启停服务，监测程序可在本机定时运行。
 
 本项目基于 [Rainlxyl/netease-music-mcp-safe](https://github.com/Rainlxyl/netease-music-mcp-safe) 继续改造，后者派生自 [Vael-KY/netease-music-mcp](https://github.com/Vael-KY/netease-music-mcp)。上游 MIT 版权声明完整保留；原上游介绍见 [README.upstream.md](README.upstream.md)。本项目与网易公司无隶属或背书关系。
 
@@ -14,6 +14,8 @@
 | 顺序与缺失保留 | 按上游 ID 顺序返回，缺失歌曲保留位置和 `found=false` |
 | 全库推荐排重 | `check_liked_song_ids` 检查整个喜欢库，不只最近一页 |
 | 大歌单读取 | 请求一个内嵌条目保留全量 ID，详情分批读取，避免大响应截断 |
+| 音乐库写入 | 启用后可编辑自建歌单、管理红心和收藏、关注艺人 |
+| 关注艺人监测 | 定时检查新曲和专辑，有新曲目时创建私密待听歌单 |
 
 这里保留的是上游歌单顺序，不能据此推断精确收藏时间或手动重排历史。`snapshot_id` 可帮助发现两次分页间的歌单变化。
 
@@ -53,7 +55,13 @@ codex mcp add netease-music-local -- "<absolute-python-path>" -B -u "<absolute-l
 {"name":"get_liked_songs","arguments":{"limit":100,"offset":0}}
 ```
 
-`list_my_playlists`、`get_playlist_songs`、搜索、歌曲详情、日推和播放记录等读取继续可用。**本地 `local_mcp.py` 不暴露账号写入或退出登录工具，也不控制客户端播放。** 上游 `server.py` 的托管 HTTP/OAuth 与写工具是另外一条运行入口，不属于本地 stdio 工具集；其说明保存在上游文档中。
+`list_my_playlists`、`get_playlist_songs`、搜索、歌曲详情、日推和播放记录等读取继续可用。
+
+## 管理音乐库和监测新作
+
+给本地启动参数追加 `--library-writes` 并重新连接后，可以新建私密歌单、编辑自己的歌单、给歌曲点红心、收藏专辑和他人的歌单，以及关注艺人。写入结果可通过审计日志追踪。
+
+`release_watch.py` 使用同一个本地账号检查新曲和专辑。首次用 `--initialize` 记录基线，后续运行会对新增作品去重并创建新的私密待听歌单。工具参数、监测运行方式和回读验证见 [LOCAL.md](LOCAL.md)。
 
 ## 数据与限制
 

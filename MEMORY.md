@@ -28,3 +28,13 @@
 ## 2026-10-19 公开整理
 
 User authorized public repository preparation. README now prioritizes the local stdio adapter and explicitly distinguishes inherited hosted/write features; README.upstream.md preserves the prior document and upstream attribution. Existing MIT notices are retained. Ignored work/dist/build directories keep local test output out of Git. All 132 existing tests passed against isolated/synthetic state using the existing local Python environment. No live account, login or playlist mutation was performed. CI uses public direct dependencies and synthetic tests.
+
+
+## Music-library writes and release watcher — 2026-11-18, Asia/Shanghai
+
+- The user selected music-library management and requested a local API-only workflow. Use the live account only for an authorized new private test playlist. Existing playlists were outside the test scope. Real album favorites must wait for a specified album.
+- The local launcher now opts into audited writes with `--library-writes`. The verified Codex configuration change affects only that launch command. An ignored backup preserves the previous configuration.
+- The account endpoints support library search, listing, playlist operations, hearts, and album, artist and playlist subscriptions. The existing write engine handles ownership, audit, idempotency and supported undo. Real subscription state reads passed. No album favorite, heart, follow or deletion was performed in live tests.
+- The real MCP stdio smoke test created one private playlist and verified add, remove and reorder by reading it back. Preexisting playlist summaries matched before and after. The deployed launcher also completed an initialize/tools-list/login handshake.
+- The release watcher reads the followed-artists feed using the same account. It has an account-scoped local checkpoint, deduplicated tracks, persistent playlist jobs and fixed create idempotency keys. Baseline and normal read checks completed online. New release creation and duplicates were exercised with synthetic fixtures. A local Codex schedule was enabled for four-hour checks on the original chat.
+- The monitor and session databases, config backups, actual playlist IDs and account exports stay local. Use the program's structured status to diagnose login or upstream failures before reissuing writes.

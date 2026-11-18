@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import sys
 import threading
 from http.server import ThreadingHTTPServer
 from typing import Any
@@ -14,8 +15,12 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("NETEASE_MCP_DATA_DIR", str(ROOT / ".local"))).resolve()
 DATA.mkdir(parents=True, exist_ok=True)
+ENABLE_LIBRARY_WRITES = (
+    (__name__ == "__main__" and sys.argv[1:] == ["--library-writes"])
+    or os.environ.get("NETEASE_MCP_ENABLE_WRITES", "").strip().lower() == "true"
+)
 os.environ.update({
-    "MCP_READ_ONLY": "true",
+    "MCP_READ_ONLY": "false" if ENABLE_LIBRARY_WRITES else "true",
     "MCP_STORAGE_PATH": str(DATA / "session.sqlite3"),
     "MCP_HOST": "127.0.0.1",
     "MCP_ACCESS_TOKEN": secrets.token_urlsafe(32),
@@ -103,11 +108,44 @@ TOOLS.extend([
         "song_ids": {"type": "array", "minItems": 1, "maxItems": 500, "items": {"type": "integer", "minimum": 1}},
     }, ["song_ids"]),
 ])
+LIBRARY_SEARCH = {"search_albums": "album", "search_artists": "artist"}
+LIBRARY_LISTS = {"list_favorite_albums": "album", "list_followed_artists": "artist"}
+for tool_name, description in (
+    ("search_albums", "Find exact album versions and album IDs by title or artist."),
+    ("search_artists", "Find artist IDs and disambiguate artists by name."),
+):
+    TOOLS.append(tool_schema(tool_name, description, {
+        "query": {"type": "string", "minLength": 1, "maxLength": 200},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 10},
+    }, ["query"]))
+for tool_name, description in (
+    ("list_favorite_albums", "Read a page of albums favorited in the current NetEase account."),
+    ("list_followed_artists", "Read a page of artists followed in the current NetEase account."),
+):
+    TOOLS.append(tool_schema(tool_name, description, {
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+        "offset": PAGE["offset"],
+    }))
+
+LIBRARY_WRITE_NAMES = {
+    "create_playlist", "create_curated_playlist", "update_playlist", "add_to_playlist",
+    "delete_owned_playlist",
+    "remove_from_playlist", "reorder_playlist_tracks", "like_song", "undo_operation",
+    "update_playlist_cover", *upstream.LIBRARY_SUBSCRIPTIONS,
+}
+if ENABLE_LIBRARY_WRITES:
+    TOOLS.extend(tool for tool in upstream.WRITE_TOOLS if tool["name"] in LIBRARY_WRITE_NAMES)
 SCHEMAS = {tool["name"]: tool for tool in TOOLS}
 
 
 def invoke(name: str, arguments: dict[str, Any]) -> Any:
+    if name not in SCHEMAS:
+        raise ValueError("Unknown or unavailable tool.")
     upstream._session_manager().refresh_from_storage()
+    if name in LIBRARY_SEARCH:
+        return upstream.search_library_entities(LIBRARY_SEARCH[name], **arguments)
+    if name in LIBRARY_LISTS:
+        return upstream.list_library_subscriptions(LIBRARY_LISTS[name], **arguments)
     if name == "start_netease_qr_login":
         return start_local_login()
     custom = {
@@ -129,7 +167,10 @@ app = Server("netease-music-local", version="1.0.0", instructions=(
     "Use get_netease_login_status first; if unauthenticated start_netease_qr_login and let the human scan. "
     "Never request or print cookies. Read get_liked_songs in bounded pages or a 500-entry snapshot; preserve "
     "upstream order, missing entries, and snapshot_id. Exact like timestamps are unverified. "
-    "Use check_liked_song_ids to exclude already-liked recommendations. No account write tools are exposed."
+    "Use check_liked_song_ids to exclude already-liked recommendations. "
+    + ("Apply music-library writes only to targets covered by the user's current request; resolve exact IDs "
+       "and verify writes. Use private playlists unless the user explicitly requests public visibility."
+       if ENABLE_LIBRARY_WRITES else "Account write tools are disabled.")
 ))
 
 
@@ -140,8 +181,6 @@ async def list_tools() -> list[types.Tool]:
 
 @app.call_tool()
 async def call_tool(name: str, arguments: dict[str, Any]) -> types.CallToolResult:
-    if name not in SCHEMAS:
-        raise ValueError("Unknown or unavailable tool.")
     try:
         value = await asyncio.to_thread(invoke, name, arguments)
         return types.CallToolResult(

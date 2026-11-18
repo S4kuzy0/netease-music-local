@@ -147,7 +147,14 @@ READ_TOOL_NAMES = {
     "get_operation_log",
     "list_interaction_notes",
 }
+LIBRARY_SUBSCRIPTIONS = {
+    "set_album_favorite": ("album_id", "favorite"),
+    "set_artist_follow": ("artist_id", "following"),
+    "set_playlist_favorite": ("playlist_id", "favorite"),
+}
 WRITE_TOOL_NAMES = {
+    *LIBRARY_SUBSCRIPTIONS,
+    "delete_owned_playlist",
     "create_playlist",
     "create_curated_playlist",
     "update_playlist",
@@ -398,6 +405,26 @@ READ_TOOLS = [
 ]
 
 WRITE_TOOLS = [
+    *[
+        _tool(
+            name,
+            description,
+            {
+                id_field: {"type": "integer", "minimum": 1},
+                state_field: {"type": "boolean"},
+                "idempotency_key": _idempotency_schema(),
+            },
+            [id_field, state_field],
+            read_only=False,
+            destructive=True,
+        )
+        for name, description in (
+            ("set_album_favorite", "Favorite or unfavorite an exact album ID in the current user's NetEase library."),
+            ("set_artist_follow", "Follow or unfollow an exact artist ID in the current user's NetEase library."),
+            ("set_playlist_favorite", "Favorite or unfavorite a playlist owned by another user."),
+        )
+        for id_field, state_field in [LIBRARY_SUBSCRIPTIONS[name]]
+    ],
     _tool(
         "create_playlist",
         "Create a playlist. This changes the NetEase account.",
@@ -409,6 +436,14 @@ WRITE_TOOLS = [
         },
         ["name"],
         read_only=False,
+    ),
+    _tool(
+        "delete_owned_playlist",
+        "Delete a normal playlist owned by the current user. Only use when the user explicitly asks to delete this exact playlist. The original playlist ID cannot be restored.",
+        {"playlist_id": {"type": "integer", "minimum": 1}, "idempotency_key": _idempotency_schema()},
+        ["playlist_id"],
+        read_only=False,
+        destructive=True,
     ),
     _tool(
         "create_curated_playlist",
@@ -816,6 +851,117 @@ def netease_request(url: str, data: dict[str, Any] | str | None = None) -> dict[
     if _ambiguous_request_rejection(result):
         _raise_ambiguous_rejection()
     return result
+
+
+def library_weapi(path: str, fields: dict[str, Any]) -> dict[str, Any]:
+    """Send a library request using the authenticated NetEase Web transport."""
+    csrf = get_csrf()
+    body = _canonical_json({**fields, "csrf_token": csrf})
+    url = f"https://music.163.com/weapi/{path}?" + urllib.parse.urlencode({"csrf_token": csrf})
+    return netease_request(url, data=weapi_encrypt(body))
+
+
+def list_library_subscriptions(resource: str, limit: Any = 50, offset: Any = 0) -> dict[str, Any]:
+    if resource not in {"artist", "album"}:
+        raise ValueError("Unknown subscription resource.")
+    limit = _bounded_int(limit, "limit", 1, 100)
+    offset = _non_negative_int(offset, "offset")
+    get_uid()
+    response = library_weapi(f"{resource}/sublist", {"limit": limit, "offset": offset, "total": True})
+    _raise_for_upstream_code(response, "NetEase did not return the subscription list.")
+    rows = response.get("data")
+    has_more = response.get("hasMore")
+    if not isinstance(rows, list) or not isinstance(has_more, bool) or (has_more and not rows):
+        raise NetEaseError("NetEase returned an incomplete subscription page.")
+    items = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise NetEaseError("NetEase returned a malformed subscription record.")
+        item = {
+            f"{resource}_id": _positive_int(row.get("id"), f"{resource}_id"),
+            "name": row.get("name"),
+        }
+        if resource == "album":
+            item["artists"] = _song_artist_summaries(row.get("artists"))
+        items.append(item)
+    return {"items": items, "count": response.get("count"), "offset": offset,
+            "next_offset": offset + len(rows) if has_more else None, "has_more": has_more}
+
+
+def _song_artist_summaries(rows: Any) -> list[dict[str, Any]]:
+    if not isinstance(rows, list):
+        return []
+    return [{"artist_id": row.get("id"), "name": row.get("name")}
+            for row in rows if isinstance(row, dict)]
+
+
+def search_library_entities(resource: str, query: Any, limit: Any = 10) -> dict[str, Any]:
+    category = {"album": (10, "albums"), "artist": (100, "artists")}.get(resource)
+    if category is None:
+        raise ValueError("Unknown search resource.")
+    query = _clean_search_query(query)
+    limit = _bounded_int(limit, "limit", 1, 25)
+    type_id, key = category
+    response = library_weapi("search/get", {"s": query, "type": type_id, "limit": limit, "offset": 0})
+    _raise_for_upstream_code(response, "NetEase library search failed.")
+    result = response.get("result")
+    if not isinstance(result, dict):
+        raise NetEaseError("NetEase returned a malformed search response.")
+    items = []
+    for row in result.get(key) or []:
+        entity = {f"{resource}_id": row.get("id"), "name": row.get("name")}
+        if resource == "album":
+            entity["artists"] = _song_artist_summaries(row.get("artists") or [row.get("artist")])
+            entity["release_date"] = _milliseconds_time_context(row.get("publishTime"))["local"]
+        items.append(entity)
+    return {"items": items}
+
+
+def _library_subscription_state(operation: str, resource_id: int) -> dict[str, Any]:
+    id_field, state_field = LIBRARY_SUBSCRIPTIONS[operation]
+    if operation == "set_album_favorite":
+        response = library_weapi("album/detail/dynamic", {"id": resource_id})
+        state = response.get("isSub")
+    elif operation == "set_artist_follow":
+        response = library_weapi("artist/head/info/get", {"id": resource_id})
+        if response.get("code") != 200:
+            raise NetEaseError(_upstream_error(response, "NetEase could not identify the artist."))
+        offset = 0
+        for _ in range(100):
+            page = list_library_subscriptions("artist", limit=100, offset=offset)
+            if any(item["artist_id"] == resource_id for item in page["items"]):
+                return {id_field: resource_id, state_field: True}
+            if not page["has_more"]:
+                return {id_field: resource_id, state_field: False}
+            offset = page["next_offset"]
+        raise NetEaseError("Could not verify follow state against the complete artist list.")
+    else:
+        playlist = _playlist_detail(resource_id)
+        owner = playlist.get("creator")
+        if isinstance(owner, dict) and str(owner.get("userId")) == str(get_uid()):
+            raise ValueError("Favoriting applies to playlists owned by another user.")
+        response = library_weapi("playlist/detail/dynamic", {"id": resource_id, "n": 0, "s": 0})
+        state = response.get("subscribed")
+    _raise_for_upstream_code(response, "Could not verify the NetEase library state.")
+    if not isinstance(state, bool):
+        raise NetEaseError("NetEase did not return an explicit subscription state.")
+    return {id_field: resource_id, state_field: state}
+
+
+def _write_library_subscription(operation: str, resource_id: int, enabled: bool) -> None:
+    if operation == "set_playlist_favorite":
+        action = "subscribe" if enabled else "unsubscribe"
+        path, payload = f"playlist/{action}", {"id": resource_id}
+    else:
+        action = "sub" if enabled else "unsub"
+        if operation == "set_album_favorite":
+            path, payload = f"album/{action}", {"id": resource_id}
+        else:
+            path = f"artist/{action}"
+            payload = {"artistId": resource_id, "artistIds": _canonical_json([resource_id])}
+    response = library_weapi(path, payload)
+    if response.get("code") != 200:
+        raise NetEaseError(_upstream_error(response, "NetEase rejected the library update."))
 
 
 def netease_binary_request(url: str, data: bytes, headers: dict[str, str]) -> dict[str, Any]:
@@ -2991,6 +3137,30 @@ def _owned_playlist_state(playlist_id: int, kind: str) -> dict[str, Any]:
     return state
 
 
+def _owned_playlist_deletion_state(playlist_id: int, user_id: int) -> dict[str, Any]:
+    offset = 0
+    for _ in range(100):
+        query = urllib.parse.urlencode({"uid": user_id, "limit": 100, "offset": offset})
+        response = netease_request(f"https://music.163.com/api/user/playlist?{query}")
+        _raise_for_upstream_code(response, "Playlist ownership lookup failed.")
+        rows, more = response.get("playlist"), response.get("more")
+        if not isinstance(rows, list) or not isinstance(more, bool) or (more and not rows):
+            raise NetEaseError("NetEase did not return a complete playlist page.")
+        for row in rows:
+            if row.get("id") != playlist_id:
+                continue
+            if str((row.get("creator") or {}).get("userId")) != str(user_id) or row.get("specialType") != 0:
+                raise PermissionError("Only owned, normal playlists can be deleted.")
+            snapshot = _curated_playlist_snapshot(playlist_id)
+            if str(snapshot["creator_id"]) != str(user_id):
+                raise PermissionError("NetEase did not confirm playlist ownership.")
+            return {**snapshot, "exists": True}
+        if not more:
+            return {"playlist_id": playlist_id, "exists": False}
+        offset += len(rows)
+    raise NetEaseError("Could not verify playlist deletion against the complete library.")
+
+
 def _liked_song_state(song_id: int) -> dict[str, Any]:
     uid = get_uid()
     response = netease_request(
@@ -3122,6 +3292,8 @@ def _normalize_write_arguments(operation: str, arguments: Any) -> dict[str, Any]
                 raise ValueError("song_ids must not contain duplicates.")
             normalized["song_ids"] = ids
         return normalized
+    if operation == "delete_owned_playlist":
+        return {"playlist_id": _positive_int(arguments.get("playlist_id"), "playlist_id")}
     if operation == "update_playlist":
         playlist_id = _positive_int(arguments.get("playlist_id"), "playlist_id")
         has_name = "name" in arguments
@@ -3161,6 +3333,12 @@ def _normalize_write_arguments(operation: str, arguments: Any) -> dict[str, Any]
         if not isinstance(like, bool):
             raise ValueError("like must be a boolean.")
         return {"song_id": song_id, "like": like}
+    if operation in LIBRARY_SUBSCRIPTIONS:
+        id_field, state_field = LIBRARY_SUBSCRIPTIONS[operation]
+        state = arguments.get(state_field)
+        if not isinstance(state, bool):
+            raise ValueError(f"{state_field} must be a boolean.")
+        return {id_field: _positive_int(arguments.get(id_field), id_field), state_field: state}
     if operation == "update_playlist_cover":
         playlist_id = _positive_int(arguments.get("playlist_id"), "playlist_id")
         reference = validate_file_reference(arguments.get("image"))
@@ -3213,12 +3391,17 @@ def _current_state_for_operation(
 ) -> dict[str, Any] | None:
     if operation in {"create_playlist", "create_curated_playlist"}:
         return None
+    if operation == "delete_owned_playlist":
+        return _owned_playlist_deletion_state(arguments["playlist_id"], user_id)
     if operation == "update_playlist":
         return _owned_playlist_state(arguments["playlist_id"], "metadata")
     if operation in {"add_to_playlist", "remove_from_playlist", "reorder_playlist_tracks"}:
         return _owned_playlist_state(arguments["playlist_id"], "tracks")
     if operation == "like_song":
         return _liked_song_state(arguments["song_id"])
+    if operation in LIBRARY_SUBSCRIPTIONS:
+        id_field, _ = LIBRARY_SUBSCRIPTIONS[operation]
+        return _library_subscription_state(operation, arguments[id_field])
     if operation == "update_playlist_cover":
         return _owned_playlist_state(arguments["playlist_id"], "cover")
     if operation == "create_interaction_note":
@@ -3285,6 +3468,10 @@ def _build_operation_plan(
             "track_ids": list(normalized["song_ids"]),
             "track_count": len(normalized["song_ids"]),
         }
+    elif operation == "delete_owned_playlist":
+        target = {"resource_type": "playlist", "playlist_id": normalized["playlist_id"]}
+        expected_after = {**normalized, "exists": False}
+        risk_level = "high"
     elif operation == "update_playlist":
         target = {"resource_type": "playlist", "playlist_id": normalized["playlist_id"]}
         expected_after = dict(before_state or {})
@@ -3320,6 +3507,13 @@ def _build_operation_plan(
         expected_after = {"song_id": normalized["song_id"], "liked": normalized["like"]}
         reversible = expected_after != before_state
         if normalized["like"] is False:
+            risk_level = "high"
+    elif operation in LIBRARY_SUBSCRIPTIONS:
+        id_field, state_field = LIBRARY_SUBSCRIPTIONS[operation]
+        target = {"resource_type": id_field.removesuffix("_id"), id_field: normalized[id_field]}
+        expected_after = dict(normalized)
+        reversible = expected_after != before_state
+        if not normalized[state_field]:
             risk_level = "high"
     elif operation == "update_playlist_cover":
         target = {"resource_type": "playlist_cover", "playlist_id": normalized["playlist_id"]}
@@ -3598,6 +3792,14 @@ def _execute_operation_action(
             user_id,
             mark_upstream_action_started,
         )
+    if operation == "delete_owned_playlist":
+        if not preview["before"]["exists"]:
+            return {"success": True, "changed": False}
+        mark_upstream_action_started()
+        response = library_weapi("playlist/remove", {"ids": _canonical_json([arguments["playlist_id"]])})
+        if response.get("code") != 200:
+            raise NetEaseError(_upstream_error(response, "NetEase declined playlist deletion."))
+        return {"success": True, "changed": True}
     if operation == "update_playlist":
         mark_upstream_action_started()
         message = update_playlist(
@@ -3634,6 +3836,13 @@ def _execute_operation_action(
         mark_upstream_action_started()
         message = like_song(arguments["song_id"], arguments["like"])
         return {"success": True, "changed": True, "message": message}
+    if operation in LIBRARY_SUBSCRIPTIONS:
+        if preview["before"] == preview["expected_after"]:
+            return {"success": True, "changed": False}
+        id_field, state_field = LIBRARY_SUBSCRIPTIONS[operation]
+        mark_upstream_action_started()
+        _write_library_subscription(operation, arguments[id_field], arguments[state_field])
+        return {"success": True, "changed": True}
     if operation == "update_playlist_cover":
         artifact = preview.get("artifact")
         image_meta = preview.get("artifact_meta")
@@ -3729,6 +3938,9 @@ def _perform_undo(operation_to_undo: str, user_id: int, undo_operation_id: str) 
             reorder_playlist_tracks(int(before["playlist_id"]), list(before["track_ids"]))
         elif operation == "like_song":
             like_song(int(before["song_id"]), bool(before["liked"]))
+        elif operation in LIBRARY_SUBSCRIPTIONS:
+            id_field, state_field = LIBRARY_SUBSCRIPTIONS[operation]
+            _write_library_subscription(operation, before[id_field], before[state_field])
         elif operation == "create_interaction_note":
             note_id = str(after["note_id"])
             current_note = _store().get_note(note_id, user_id, include_deleted=True)
@@ -3937,6 +4149,7 @@ def _execute_audited_write(
             operation, normalized, action_result, user_id
         )
         deterministic_operations = {
+            "delete_owned_playlist",
             "update_playlist",
             "remove_from_playlist",
             "reorder_playlist_tracks",
@@ -3951,7 +4164,7 @@ def _execute_audited_write(
             )
             if order_changed:
                 action_result["order_changed_by_upstream"] = True
-        if operation in deterministic_operations and _canonical_json(
+        if (operation in deterministic_operations or operation in LIBRARY_SUBSCRIPTIONS) and _canonical_json(
             after_state
         ) != _canonical_json(plan.get("expected_after")):
             raise NetEaseError(
@@ -4060,7 +4273,7 @@ def _preflight_target_hint(
         "delete_interaction_note": "interaction_note",
     }
     target: dict[str, Any] = {"resource_type": resource_types.get(operation, operation)}
-    for field in ("playlist_id", "song_id", "note_id", "operation_id"):
+    for field in ("playlist_id", "song_id", "album_id", "artist_id", "note_id", "operation_id"):
         if normalized.get(field) is not None:
             target[field] = normalized[field]
     return target

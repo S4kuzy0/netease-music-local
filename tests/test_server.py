@@ -82,6 +82,32 @@ class ToolTests(unittest.TestCase):
             payload = json.loads(module.get_recent_plays(1))
         return payload, payload["events"][0]
 
+    def test_album_favorite_verifies_and_undoes_the_exact_id(self):
+        module = load_server("false")
+        with tempfile.TemporaryDirectory() as folder:
+            module.STORAGE_PATH = str(Path(folder) / "test.sqlite3")
+            favorite = False
+
+            def request(path, arguments):
+                nonlocal favorite
+                self.assertEqual(arguments, {"id": 321})
+                if path == "album/detail/dynamic":
+                    return {"code": 200, "isSub": favorite}
+                favorite = path == "album/sub"
+                return {"code": 200}
+
+            with mock.patch.object(module, "get_uid", return_value=1), mock.patch.object(
+                module, "library_weapi", side_effect=request
+            ) as weapi:
+                tool_args = {"album_id": 321, "favorite": True, "idempotency_key": "album-case-1"}
+                result = json.loads(module.call_tool("set_album_favorite", tool_args))
+                self.assertEqual(result["after_state"], {"album_id": 321, "favorite": True})
+                replay = json.loads(module.call_tool("set_album_favorite", tool_args))
+                self.assertTrue(replay["idempotent_replay"])
+                self.assertEqual(sum(call.args[0] == "album/sub" for call in weapi.call_args_list), 1)
+                undone = json.loads(module.call_tool("undo_operation", {"operation_id": result["operation_id"]}))
+                self.assertFalse(undone["after_state"]["favorite"])
+
     def test_read_only_lists_only_read_tools(self):
         module = load_server("true")
         names = {tool["name"] for tool in module.available_tools()}
