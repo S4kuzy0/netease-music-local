@@ -229,8 +229,9 @@ class ToolTests(unittest.TestCase):
                 ]
             }
         }
-        with mock.patch.object(module, "netease_request", return_value=response):
-            result = module.search_song("Home")
+        with mock.patch.object(module, "netease_request", return_value=response) as request:
+            result = module.search_song("Home", limit=20)
+        request.assert_called_once_with("https://music.163.com/api/search/get?s=Home&type=1&limit=10")
         self.assertIn("Home - Depeche Mode", result)
         self.assertIn("ID:123", result)
 
@@ -347,8 +348,13 @@ class ToolTests(unittest.TestCase):
                 {"id": 2, "name": "Sparse", "ar": []},
             ],
         }
-        with mock.patch.object(module, "netease_request", return_value=response):
+        response["songs"].reverse()
+        with mock.patch.object(module, "netease_request", return_value=response) as request:
             payload = json.loads(module.get_song_details([1, 2, 3]))
+        request.assert_called_once_with(
+            "https://music.163.com/api/v3/song/detail",
+            data={"c": '[{"id":1},{"id":2},{"id":3}]'},
+        )
         full, sparse = payload["songs"]
         self.assertEqual(full["album"]["name"], "Album")
         self.assertEqual(full["duration_ms"], 123456)

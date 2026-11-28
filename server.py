@@ -30,6 +30,13 @@ from typing import Any, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from image_safety import normalize_cover_image, validate_file_reference
+from netease_song_catalog import (
+    fetch_song_records,
+    search_song_records,
+    song_album,
+    song_duration_ms,
+    song_summary as _song_summary,
+)
 from netease_session import (
     SessionManager,
     cookie_from_login_response,
@@ -1853,26 +1860,12 @@ def _playlist_track_ids(playlist: dict[str, Any]) -> tuple[list[int], int]:
 
 
 def _fetch_song_records(song_ids: list[int]) -> list[dict[str, Any]]:
-    if not song_ids:
-        return []
-    response = netease_request(
-        "https://music.163.com/api/v3/song/detail",
-        data={
-            "c": json.dumps(
-                [{"id": song_id} for song_id in song_ids], separators=(",", ":")
-            )
-        },
-    )
-    _raise_for_upstream_code(response, "Song detail lookup failed.")
-    songs = response.get("songs")
-    if not isinstance(songs, list):
-        return []
-    by_id = {
-        song.get("id"): song
-        for song in songs
-        if isinstance(song, dict) and isinstance(song.get("id"), int)
-    }
-    return [by_id[song_id] for song_id in song_ids if song_id in by_id]
+    def request_details(url: str, *, data: dict[str, Any] | None = None) -> dict[str, Any]:
+        response = netease_request(url, data=data)
+        _raise_for_upstream_code(response, "Song detail lookup failed.")
+        return response
+
+    return fetch_song_records(request_details, song_ids)
 
 
 def _string_list(value: Any) -> list[str]:
@@ -1895,29 +1888,10 @@ def _explicit_version_labels(song: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(labels))
 
 
-def _song_summary(song: dict[str, Any]) -> dict[str, Any]:
-    artists = song.get("ar", song.get("artists", []))
-    if not isinstance(artists, list):
-        artists = []
-    return {
-        "song_id": song.get("id"),
-        "name": song.get("name"),
-        "artists": [
-            {"id": artist.get("id"), "name": artist.get("name")}
-            for artist in artists
-            if isinstance(artist, dict)
-        ],
-    }
-
-
 def _song_detail_payload(song: dict[str, Any]) -> dict[str, Any]:
     summary = _song_summary(song)
-    album = song.get("al", song.get("album"))
-    if not isinstance(album, dict):
-        album = {}
-    duration_ms = song.get("dt", song.get("duration"))
-    if isinstance(duration_ms, bool) or not isinstance(duration_ms, int):
-        duration_ms = None
+    album = song_album(song)
+    duration_ms = song_duration_ms(song)
     publish_time_ms = song.get("publishTime")
     if isinstance(publish_time_ms, bool) or not isinstance(publish_time_ms, int):
         publish_time_ms = None
@@ -1976,18 +1950,12 @@ def search_song(query: Any, limit: Any = 5) -> str:
         raise ValueError("query must be between 1 and 200 characters.")
     limit = _positive_int(limit, "limit")
     limit = min(limit, 10)
-    url = (
-        "https://music.163.com/api/search/get?s="
-        + urllib.parse.quote(query.strip())
-        + "&type=1&limit="
-        + str(limit)
-    )
-    songs = netease_request(url).get("result", {}).get("songs", [])
+    songs = search_song_records(netease_request, query, limit)
     if not songs:
         return f"No results for {query.strip()!r}."
     lines = []
-    for index, song in enumerate(songs[:limit], 1):
-        artists = ", ".join(a.get("name", "") for a in song.get("artists", []))
+    for index, song in enumerate(songs, 1):
+        artists = ", ".join(artist["name"] or "" for artist in _song_summary(song)["artists"])
         lines.append(f"{index}. {song.get('name', '')} - {artists} (ID:{song.get('id', '')})")
     return "\n".join(lines)
 

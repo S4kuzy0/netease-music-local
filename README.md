@@ -42,6 +42,7 @@ codex mcp add netease-music-local -- $python -B -u $server
 
 ## 数据、依赖与验证
 
+- 歌曲搜索和详情使用 [netease_song_catalog](netease_song_catalog/) 中的共享实现。音乐库服务继续使用自己的登录会话，调用方可为同一个查询模块提供匿名请求。
 - 每位使用者运行自己的实例、登录自己的账号。默认状态目录的 `session.sqlite3` 保存登录态，和真实 `.env`、审计日志及库导出一起留在本机。扫码链接十分钟失效。服务进程重启后，未完成的扫码需重新开始。
 - 音乐数据来自非官方网易云 Web 接口。接口行为和可访问内容受平台及账号权限影响。本工具处理元数据与音乐库操作，音频播放与下载由网易云客户端处理。
 - 开发时运行 `.\.venv\Scripts\python.exe -m unittest discover -s tests -q`。测试使用合成数据，真实账号连通性需要单独确认。另见[本地开发](docs/LOCAL_DEVELOPMENT.md)与[安全说明](SECURITY.md)。
